@@ -58,7 +58,6 @@
                 <includes>
                   <include>com.alessiodp:libby</include>
                   <include>me.croabeast:GlobalScheduler</include>
-                  <include>com.github.imDaniX:MiniTranslator</include>
                   <include>com.tchristofferson:ConfigUpdater</include>
                 </includes>
               </artifactSet>
@@ -694,7 +693,7 @@
     <dependency>
       <groupId>com.google.guava</groupId>
       <artifactId>guava</artifactId>
-      <version>33.7.1-jre</version>
+      <version>33.7.2-jre</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
@@ -815,7 +814,7 @@
   </distributionManagement>
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <build.revision>2026.4.9.3</build.revision>
+    <build.revision>2026.4.9.4</build.revision>
     <java.version>17</java.version>
     <build.suffix>-self</build.suffix>
   </properties>

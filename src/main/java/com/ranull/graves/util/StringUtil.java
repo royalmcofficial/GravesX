@@ -4,18 +4,18 @@ import com.ranull.graves.Graves;
 import com.ranull.graves.integration.MineDown;
 import com.ranull.graves.type.Grave;
 import me.clip.placeholderapi.PlaceholderAPI;
-import me.imdanix.text.MiniTranslator;
+import dev.cwhead.GravesX.util.LegacyToMiniMessageUtil;
 import net.md_5.bungee.api.ChatColor;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.text.WordUtils;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Player;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -55,6 +55,27 @@ public class StringUtil {
 
     public static String parseString(String string, Location location, Grave grave, Graves plugin) {
         return parseString(string, null, null, location, grave, plugin);
+    }
+
+    /**
+     * Parses hologram text without ever throwing. Placeholder, language and integration lookups can fail
+     * (for example when run away from the thread that owns a player); a hologram must still be created and
+     * tracked, so on failure the raw text is used with unresolved placeholders removed.
+     *
+     * @param string   the text to parse
+     * @param location the line location
+     * @param grave    the grave
+     * @param plugin   the plugin instance
+     * @return the parsed text, or a safe fallback
+     */
+    public static String parseStringSafe(String string, Location location, Grave grave, Graves plugin) {
+        try {
+            return parseString(string, location, grave, plugin);
+        } catch (Throwable throwable) {
+            plugin.debugMessage("[Holograms] Failed to parse hologram line, using raw text: " + throwable, 1);
+
+            return string == null ? "" : string.replaceAll("%[A-Za-z_]+%", "").replace("&", "\u00A7");
+        }
     }
 
     public static String parseString(String string, Entity entity, Location location, Grave grave, Graves plugin) {
@@ -148,7 +169,7 @@ public class StringUtil {
 
         if (location != null && location.getWorld() != null && grave != null) {
             string = string.replace("%world_formatted%",
-                    location.getWorld() != null ? getWorldFormatted(location.getWorld().getName(), plugin) : "");
+                    location.getWorld() != null ? getWorldFormatted(location.getWorld().getName(), entity instanceof org.bukkit.entity.Player ? (org.bukkit.entity.Player) entity : (grave != null ? plugin.getServer().getPlayer(grave.getOwnerUUID()) : null), plugin) : "");
         } else {
             string = string.replace("%world_formatted%", "");
         }
@@ -174,6 +195,10 @@ public class StringUtil {
             string = MineDown.parseString(string);
         }
 
+        if (plugin.getIntegrationManager().hasMiniMessage()) {
+            return LegacyToMiniMessageUtil.toMini(string);
+        }
+
         Pattern pattern = Pattern.compile("&#[A-Fa-f0-9]{6}");
         Matcher matcher = pattern.matcher(string);
 
@@ -183,11 +208,6 @@ public class StringUtil {
                     ? string.replace("&" + colorHex, ChatColor.of(colorHex).toString())
                     : string.replace(colorHex, "");
             matcher = pattern.matcher(string);
-        }
-
-        if (plugin.getIntegrationManager().hasMiniMessage()) {
-            string = string.replace("§", "&");
-            return MiniTranslator.toMini(string);
         }
 
         return string.replace("&", "§");
@@ -200,12 +220,11 @@ public class StringUtil {
      * @param plugin    the plugin instance.
      * @return the formatted world name or the original if no match is found.
      */
-    private static String getWorldFormatted(String worldName, Graves plugin) {
-        List<String> worlds = plugin.getConfigManager().getConfigSection("message.world", EntityType.PLAYER, null)
-                .getStringList("message.world");
+    private static String getWorldFormatted(String worldName, Player player, Graves plugin) {
+        List<String> worlds = plugin.getLanguageManager().getList(player, "message.world");
 
         for (String worldEntry : worlds) {
-            if (worldEntry.contains(worldName)) {
+            if (worldEntry.startsWith(worldName + ":")) {
                 try {
                     String[] worldFinal = worldEntry.split(": ");
                     return worldFinal[1];
