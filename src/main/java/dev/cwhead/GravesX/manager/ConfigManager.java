@@ -4,7 +4,6 @@ import com.ranull.graves.Graves;
 import com.ranull.graves.type.Grave;
 import com.ranull.graves.util.ResourceUtil;
 import com.ranull.graves.util.YAMLUtil;
-import com.tchristofferson.configupdater.ConfigUpdater;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
@@ -82,7 +81,14 @@ public final class ConfigManager {
      * Uses ResourceUtil copier (not JavaPlugin#saveDefaultConfig).
      */
     public void ensureDefaultsExist() {
-        ResourceUtil.copyResources("config", paths.configFolder.getPath(), false, plugin);
+        lock.writeLock().lock();
+        try {
+            updater.validateExistingInputs();
+            LegacyMessageMigration.importIfMissing(plugin, paths.dataFolder, paths.configFolder);
+            ResourceUtil.copyResources("config", paths.configFolder.getPath(), false, plugin);
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     /**
@@ -233,7 +239,12 @@ public final class ConfigManager {
      * This is the former Graves#updateConfig() logic, now owned here.
      */
     public void updateIfNeeded(boolean isDevelopmentBuild) {
-        updater.updateIfNeeded(isDevelopmentBuild);
+        lock.writeLock().lock();
+        try {
+            updater.updateIfNeeded(isDevelopmentBuild);
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     @Nullable
@@ -493,7 +504,7 @@ public final class ConfigManager {
          * this applies defaults for that file name to the merged config.
          */
         void applyFolderResourceDefaults(@NotNull FileConfiguration merged, @NotNull String fileName) {
-            String resource = "config" + File.separator + fileName;
+            String resource = "config/" + fileName;
             try (InputStream in = plugin.getResource(resource)) {
                 if (in == null) return;
 
@@ -563,125 +574,304 @@ public final class ConfigManager {
     }
 
     /**
-     * Handles config-version checking, backups, and ConfigUpdater merges.
+     * Strict configuration validation, preservation-first merging and staged updates.
      */
     static final class Updater {
         private final Graves plugin;
         private final Paths paths;
+
+        private record FilePlan(Path target, byte[] original, byte[] replacement,
+                                String backupLabel, boolean versionMarker, boolean alwaysBackup) {}
+
+        private record StagedFile(FilePlan plan, Path temporary) {}
 
         Updater(Graves plugin, Paths paths) {
             this.plugin = plugin;
             this.paths = paths;
         }
 
-        void updateIfNeeded(boolean isDevelopmentBuild) {
-            File configFolder = paths.configFolder;
-            File mainConfigFile = new File(configFolder, "config.yml");
-
-            if (!configFolder.exists()) {
-                return;
+        void validateExistingInputs() {
+            strictLoadExisting(paths.legacySingleConfig.toPath());
+            for (String name : paths.managedConfigFiles) {
+                strictLoadExisting(configPath(name));
             }
 
-            FileConfiguration mainConfig = YamlConfiguration.loadConfiguration(mainConfigFile);
-            int configVersion = mainConfig.getInt("config-version", 0);
-
-            // Development builds must not re-migrate already current user configurations.
-            if (configVersion != CURRENT_CONFIG_VERSION) {
-                paths.outdatedFolder.mkdirs();
-                backupOutdatedConfigs(configVersion);
-
-                plugin.getLogger().warning("Outdated config detected (v" + configVersion + "), current version is (v"
-                        + CURRENT_CONFIG_VERSION + "). Moving old configs to outdated folder and generating new config files.");
-
-                updateConfigFile("config.yml", CURRENT_CONFIG_VERSION, true);
-                updateConfigFile("entity.yml", CURRENT_CONFIG_VERSION, false);
-                updateConfigFile("grave.yml", CURRENT_CONFIG_VERSION, false);
-                updateBundledLanguages();
+            Path languageFolder = paths.configFolder.toPath().resolve("language").toAbsolutePath().normalize();
+            for (String code : LanguageManager.bundledLocales(plugin)) {
+                Path locale = languageFolder.resolve(code + ".yml").normalize();
+                if (!locale.startsWith(languageFolder)) {
+                    throw new IllegalStateException("Invalid bundled locale path: " + code);
+                }
+                strictLoadExisting(locale);
             }
         }
 
-        /**
-         *  Updates every bundled language without replacing administrator translations.
-         */
-        private void updateBundledLanguages() {
-            File folder = new File(paths.configFolder, "language");
-
-            if (!folder.isDirectory() && !folder.mkdirs()) {
-                plugin.getLogger().warning("Could not create language folder: " + folder);
-                return;
+        private void strictLoadExisting(Path path) {
+            if (!Files.exists(path)) return;
+            if (!Files.isRegularFile(path)) {
+                throw new IllegalStateException("Cannot safely update configuration because this path is not a file: " + path);
             }
+            try {
+                YamlConfiguration yaml = new YamlConfiguration();
+                yaml.options().parseComments(true);
+                yaml.load(path.toFile());
+            } catch (IOException | InvalidConfigurationException | RuntimeException exception) {
+                throw new IllegalStateException("Cannot safely update configuration because YAML is invalid or unreadable: "
+                        + path + ". Correct this file before restarting.");
+            }
+        }
 
-            Path folderPath = folder.toPath().toAbsolutePath().normalize();
+        void updateIfNeeded(boolean isDevelopmentBuild) {
+            Path mainPath = configPath("config.yml");
+            byte[] mainBytes = readExistingBytes(mainPath);
+            YamlConfiguration mainConfig = mainBytes == null
+                    ? new YamlConfiguration()
+                    : strictLoad(mainBytes, mainPath.toString());
+            int configVersion = mainConfig.getInt("config-version", 0);
 
+            // Development builds use the same mismatch-only migration rule.
+            if (configVersion == CURRENT_CONFIG_VERSION) return;
+
+            List<FilePlan> plans = new ArrayList<>();
+            FilePlan mainPlan = createManagedPlan("config.yml", true);
+            if (!Arrays.equals(mainBytes, mainPlan.original())) {
+                throw new IllegalStateException("Main configuration changed while the update was being planned: " + mainPath);
+            }
+            for (String name : paths.managedConfigFiles) {
+                if (name.equals("config.yml")) continue;
+                plans.add(createManagedPlan(name, false));
+            }
+            plans.addAll(createLocalePlans());
+            plans.add(mainPlan);
+
+            backupPlans(plans, configVersion);
+            writePlans(plans);
+            plugin.getLogger().info("Preserved administrator configuration values while updating from version "
+                    + configVersion + " to " + CURRENT_CONFIG_VERSION + ".");
+        }
+
+        private FilePlan createManagedPlan(String name, boolean versionMarker) {
+            Path target = configPath(name);
+            byte[] original = readExistingBytes(target);
+            YamlConfiguration current = original == null
+                    ? new YamlConfiguration()
+                    : strictLoad(original, target.toString());
+            YamlConfiguration bundled = loadResourceYaml("config/" + name);
+            mergeMissing(current, bundled, "");
+            if (versionMarker) current.set("config-version", CURRENT_CONFIG_VERSION);
+            return new FilePlan(target, original, serialize(current), name, versionMarker, true);
+        }
+
+        private List<FilePlan> createLocalePlans() {
+            List<FilePlan> plans = new ArrayList<>();
+            Path languageFolder = paths.configFolder.toPath().resolve("language").toAbsolutePath().normalize();
             for (String code : LanguageManager.bundledLocales(plugin)) {
                 String resource = "config/language/" + code + ".yml";
-                File target = new File(folder, code + ".yml");
-                Path targetPath = target.toPath().toAbsolutePath().normalize();
+                Path target = languageFolder.resolve(code + ".yml").normalize();
+                if (!target.startsWith(languageFolder)) {
+                    throw new IllegalStateException("Invalid bundled locale path: " + code);
+                }
 
-                if (!targetPath.startsWith(folderPath)) {
-                    plugin.getLogger().warning("Blocked suspicious language path: " + targetPath);
+                byte[] original = readExistingBytes(target);
+                YamlConfiguration current = original == null
+                        ? new YamlConfiguration()
+                        : strictLoad(original, target.toString());
+                YamlConfiguration bundled = loadResourceYaml(resource);
+                mergeMissing(current, bundled, "");
+                byte[] replacement = serialize(current);
+                if (original == null || !Arrays.equals(original, replacement)) {
+                    plans.add(new FilePlan(target, original, replacement,
+                            "language-" + code + ".yml", false, false));
+                }
+            }
+            return plans;
+        }
+
+        private Path configPath(String name) {
+            Path root = paths.configFolder.toPath().toAbsolutePath().normalize();
+            Path target = root.resolve(name).normalize();
+            if (!target.startsWith(root)) {
+                throw new IllegalStateException("Invalid managed configuration path: " + name);
+            }
+            return target;
+        }
+
+        private byte[] readExistingBytes(Path path) {
+            if (!Files.exists(path)) return null;
+            if (!Files.isRegularFile(path)) {
+                throw new IllegalStateException("Cannot safely update configuration because this path is not a file: " + path);
+            }
+            try {
+                return Files.readAllBytes(path);
+            } catch (IOException exception) {
+                throw new IllegalStateException("Cannot safely read configuration file: " + path);
+            }
+        }
+
+        private YamlConfiguration loadResourceYaml(String resource) {
+            try (InputStream stream = plugin.getResource(resource)) {
+                if (stream == null) {
+                    throw new IllegalStateException("Required bundled YAML resource is missing: " + resource);
+                }
+                return strictLoad(stream.readAllBytes(), resource);
+            } catch (IOException exception) {
+                throw new IllegalStateException("Cannot read required bundled YAML resource: " + resource);
+            }
+        }
+
+        private YamlConfiguration strictLoad(byte[] bytes, String source) {
+            try {
+                YamlConfiguration yaml = new YamlConfiguration();
+                yaml.options().parseComments(true);
+                yaml.loadFromString(new String(bytes, StandardCharsets.UTF_8));
+                return yaml;
+            } catch (InvalidConfigurationException | RuntimeException exception) {
+                throw new IllegalStateException("Cannot safely update configuration because YAML is invalid: " + source
+                        + ". Correct this file or bundled resource before retrying.");
+            }
+        }
+
+        private byte[] serialize(YamlConfiguration yaml) {
+            return yaml.saveToString().getBytes(StandardCharsets.UTF_8);
+        }
+
+        private void mergeMissing(ConfigurationSection current, ConfigurationSection bundled, String parentPath) {
+            for (String key : bundled.getKeys(false)) {
+                String path = parentPath.isEmpty() ? key : parentPath + "." + key;
+                Map<String, Object> currentValues = current.getValues(false);
+                boolean present = currentValues.containsKey(key);
+                ConfigurationSection bundledSection = bundled.getConfigurationSection(key);
+
+                if (present) {
+                    ConfigurationSection currentSection = current.getConfigurationSection(key);
+                    if (bundledSection != null) {
+                        if (currentSection == null) {
+                            throw new IllegalStateException("Configuration merge conflict at " + path
+                                    + ": bundled defaults require a section but the existing value is not a section.");
+                        }
+                        mergeMissing(currentSection, bundledSection, path);
+                    }
                     continue;
                 }
 
-                try (InputStream stream = plugin.getResource(resource)) {
-                    if (stream == null)
-                        continue;
-
-                    if (!target.isFile()) {
-                        Files.copy(stream, targetPath);
-                    } else {
-                        ConfigUpdater.update(plugin, resource, target, Collections.emptyList());
-                    }
-
-                    plugin.getLogger().info("Updated bundled language: " + code);
-                } catch (IOException | RuntimeException e) {
-                    plugin.getLogger().warning("Failed to update language " + code + ": " + e.getMessage());
+                if (bundledSection != null) {
+                    ConfigurationSection created = current.createSection(key);
+                    copyComments(bundled, current, key);
+                    mergeMissing(created, bundledSection, path);
+                } else {
+                    current.set(key, copyYamlValue(bundled.getValues(false).get(key)));
+                    copyComments(bundled, current, key);
                 }
+            }
+        }
+
+        private void copyComments(ConfigurationSection source, ConfigurationSection target, String path) {
+            List<String> comments = source.getComments(path);
+            if (!comments.isEmpty()) target.setComments(path, comments);
+            List<String> inline = source.getInlineComments(path);
+            if (!inline.isEmpty()) target.setInlineComments(path, inline);
+        }
+
+        private Object copyYamlValue(Object value) {
+            if (value instanceof List<?> list) {
+                List<Object> copy = new ArrayList<>(list.size());
+                for (Object item : list) copy.add(copyYamlValue(item));
+                return copy;
+            }
+            if (value instanceof Map<?, ?> map) {
+                Map<Object, Object> copy = new LinkedHashMap<>();
+                map.forEach((key, nested) -> copy.put(key, copyYamlValue(nested)));
+                return copy;
+            }
+            return value;
+        }
+
+        private void backupPlans(List<FilePlan> plans, double configVersion) {
+            for (FilePlan plan : plans) {
+                if (plan.original() == null || (!plan.alwaysBackup() && Arrays.equals(plan.original(), plan.replacement()))) {
+                    continue;
+                }
+                createBackup(plan.target(), plan.original(), plan.backupLabel(), configVersion);
             }
         }
 
         private void backupOutdatedConfigs(double configVersion) {
             for (String name : paths.managedConfigFiles) {
-                File existing = new File(paths.configFolder, name);
-                if (!existing.exists()) continue;
+                Path source = configPath(name);
+                byte[] original = readExistingBytes(source);
+                if (original != null) createBackup(source, original, name, configVersion);
+            }
+        }
 
-                File backup = new File(paths.outdatedFolder,
-                        name + "-v" + configVersion + "-" + System.currentTimeMillis() + "-" + UUID.randomUUID());
-                try {
-                    Files.copy(existing.toPath(), backup.toPath());
-                } catch (IOException e) {
-                    plugin.logStackTrace(e);
+        private void createBackup(Path source, byte[] expected, String label, double configVersion) {
+            Path backup = paths.outdatedFolder.toPath().resolve(label + "-v" + configVersion + "-"
+                    + System.currentTimeMillis() + "-" + UUID.randomUUID());
+            try {
+                Files.createDirectories(paths.outdatedFolder.toPath());
+                if (!Files.isRegularFile(source) || !Arrays.equals(Files.readAllBytes(source), expected)) {
+                    throw new IOException("source changed before backup");
+                }
+                Files.copy(source, backup);
+                if (!Arrays.equals(Files.readAllBytes(backup), expected)) {
+                    throw new IOException("backup byte verification failed");
+                }
+            } catch (IOException exception) {
+                throw new IllegalStateException("Cannot safely back up configuration file " + source
+                        + ". No configuration files were replaced.");
+            }
+        }
+
+        private void writePlans(List<FilePlan> plans) {
+            List<StagedFile> staged = new ArrayList<>();
+            try {
+                for (FilePlan plan : plans) {
+                    Files.createDirectories(plan.target().getParent());
+                    Path temporary = Files.createTempFile(plan.target().getParent(),
+                            plan.target().getFileName() + ".", ".tmp");
+                    staged.add(new StagedFile(plan, temporary));
+                    Files.write(temporary, plan.replacement());
+                }
+
+                for (FilePlan plan : plans) verifyOriginal(plan);
+
+                for (StagedFile file : staged) {
+                    if (!file.plan().versionMarker()) replaceStaged(file);
+                }
+                for (StagedFile file : staged) {
+                    if (file.plan().versionMarker()) replaceStaged(file);
+                }
+            } catch (IOException | RuntimeException exception) {
+                throw new IllegalStateException("Configuration update failed before completion. The version marker remains old unless the final config write completed.");
+            } finally {
+                for (StagedFile file : staged) {
+                    try {
+                        Files.deleteIfExists(file.temporary());
+                    } catch (IOException exception) {
+                        plugin.getLogger().warning("Could not remove temporary configuration file: " + file.temporary());
+                    }
                 }
             }
         }
 
-        private void updateConfigFile(@NotNull String fileName, int currentConfigVersion, boolean shouldUpdateConfigVersion) {
-            File configFile = new File(paths.dataFolder, "config/" + fileName);
-            if (!configFile.exists()) {
-                plugin.getLogger().severe("File " + configFile.getAbsolutePath() + " does not exist.");
+        private void verifyOriginal(FilePlan plan) throws IOException {
+            if (plan.original() == null) {
+                if (Files.exists(plan.target())) {
+                    throw new IOException("target appeared after planning");
+                }
                 return;
             }
+            if (!Files.isRegularFile(plan.target())
+                    || !Arrays.equals(Files.readAllBytes(plan.target()), plan.original())) {
+                throw new IOException("target changed after planning");
+            }
+        }
 
-            String resourceName = "config/" + fileName;
-
-            try (InputStream resourceStream = plugin.getResource(resourceName)) {
-                if (resourceStream == null) {
-                    plugin.getLogger().warning("Resource " + resourceName + " not found in the JAR.");
-                    return;
-                }
-
-                ConfigUpdater.update(plugin, resourceName, configFile, Collections.emptyList());
-
-                if (shouldUpdateConfigVersion) {
-                    FileConfiguration cfg = YamlConfiguration.loadConfiguration(configFile);
-                    cfg.set("config-version", currentConfigVersion);
-                    cfg.save(configFile);
-                }
-
-                plugin.getLogger().info("Config updated: " + configFile.getAbsolutePath());
-            } catch (IOException e) {
-                plugin.getLogger().severe("Failed to update " + fileName + ": " + e.getMessage());
-                plugin.logStackTrace(e);
+        private void replaceStaged(StagedFile staged) throws IOException {
+            try {
+                Files.move(staged.temporary(), staged.plan().target(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
+                Files.move(staged.temporary(), staged.plan().target(), StandardCopyOption.REPLACE_EXISTING);
             }
         }
     }
