@@ -2783,6 +2783,30 @@ public class DataManager {
     }
 
     /**
+     * Updates a grave in the database with a long value.
+     *
+     * @param grave  the grave to update.
+     * @param column the column to update.
+     * @param value  the new long value for the column.
+     */
+    public void updateGrave(Grave grave, String column, long value) {
+        plugin.databaseDebug("Updating grave " + grave.getUUID() + " column '" + column + "' to " + value + ".", 1);
+        plugin.getCacheManager().saveGrave(grave);
+        String query = "UPDATE " + getStoragePrefix() + "grave SET " + column + " = ? WHERE uuid = ?";
+        Object[] parameters = new Object[] { value, grave.getUUID() };
+
+        runAsyncDatabaseTask(() -> {
+            try {
+                executeUpdate(query, parameters);
+            } catch (SQLException e) {
+                plugin.databaseDebug("Failed to update grave: " + e.getMessage(), 2);
+                plugin.getLogger().severe("Failed to update grave");
+                plugin.logStackTrace(e);
+            }
+        });
+    }
+
+    /**
      * Updates a grave in the database.
      *
      * @param grave  the grave to update.
