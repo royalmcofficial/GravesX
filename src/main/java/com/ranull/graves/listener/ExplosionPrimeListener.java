@@ -1,6 +1,5 @@
 package com.ranull.graves.listener;
 
-import dev.cwhead.GravesX.compatibility.CompatibilityTeleport;
 import com.ranull.graves.Graves;
 import com.ranull.graves.type.Grave;
 import dev.cwhead.GravesX.event.GravePreExplodeEvent;
@@ -27,6 +26,9 @@ import java.util.Objects;
  *
  * <p>Any changes to radius/location/world are propagated back to the original
  * ExplosionPrimeEvent and the source entity.</p>
+ * <p>Location redirects are synchronous and require a non-Folia tick thread
+ * and an already loaded destination chunk. Unsupported or failed redirects
+ * cancel the original explosion.</p>
  */
 public class ExplosionPrimeListener implements Listener {
 
@@ -87,12 +89,13 @@ public class ExplosionPrimeListener implements Listener {
                 }
 
                 Location newExplosionLocation = preEvent.getExplosionLocation();
-                if (!newExplosionLocation.equals(explosionLocation)) {
-                    explosionLocation = newExplosionLocation.clone();
-
-                    if (!sourceEntity.getLocation().equals(newExplosionLocation)) {
-                        CompatibilityTeleport.teleportSafely(sourceEntity, newExplosionLocation, plugin);
+                if (newExplosionLocation == null || !newExplosionLocation.equals(explosionLocation)) {
+                    if (!redirectImmediately(sourceEntity, newExplosionLocation)) {
+                        event.setCancelled(true);
+                        return;
                     }
+
+                    explosionLocation = newExplosionLocation.clone();
                 }
             }
         }
@@ -100,5 +103,44 @@ public class ExplosionPrimeListener implements Listener {
         if (cancelExplosion) {
             event.setCancelled(true);
         }
+    }
+
+    /**
+     * Redirects an explosion source only when it can be moved safely inside this event.
+     * Folia, off-tick-thread, unloaded-chunk, and failed teleports fail closed.
+     */
+    private boolean redirectImmediately(Entity sourceEntity, Location target) {
+        String reason;
+        try {
+            if (target == null || target.getWorld() == null
+                    || !Double.isFinite(target.getX())
+                    || !Double.isFinite(target.getY())
+                    || !Double.isFinite(target.getZ())
+                    || !Float.isFinite(target.getYaw())
+                    || !Float.isFinite(target.getPitch())) {
+                reason = "invalid destination";
+            } else if (plugin.getVersionManager().isFolia()) {
+                reason = "unsupported Folia destination";
+            } else if (!plugin.getSchedulerManager().isTickThread()) {
+                reason = "not on the server tick thread";
+            } else if (!target.getWorld().isChunkLoaded(target.getBlockX() >> 4, target.getBlockZ() >> 4)) {
+                reason = "destination chunk is not loaded";
+            } else {
+                boolean teleported = sourceEntity.teleport(target);
+                Location actual = sourceEntity.getLocation();
+                if (teleported && actual != null
+                        && target.getWorld().equals(actual.getWorld())
+                        && actual.distanceSquared(target) <= 0.01D) {
+                    return true;
+                }
+                reason = "synchronous teleport did not reach destination";
+            }
+        } catch (RuntimeException | LinkageError exception) {
+            reason = "redirect failed due to runtime/API error";
+        }
+
+        // Keep the debug detail bounded and avoid logging an exception trace for each priming event.
+        plugin.debugMessage("Cancelled explosion after redirect failure: " + reason, 1);
+        return false;
     }
 }

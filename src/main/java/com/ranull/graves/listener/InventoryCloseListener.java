@@ -49,6 +49,7 @@ public class InventoryCloseListener implements Listener {
         Inventory topInventory = CompatibilityInventoryView.getTopInventory(event);
         if (!(topInventory.getHolder() instanceof Grave grave)) return;
         if (!(event.getPlayer() instanceof Player player)) return;
+        if (topInventory != grave.getInventory()) return;
 
         try {
             plugin.getCacheManager().stopViewingGrave(grave.getUUID(), player.getUniqueId());

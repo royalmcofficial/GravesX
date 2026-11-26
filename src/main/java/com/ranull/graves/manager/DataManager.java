@@ -198,47 +198,54 @@ public class DataManager {
             this.type = Type.INVALID;
         }
 
-        switch (this.type) {
-            case SQLITE -> {
-                plugin.getLogger().warning("Database Option SQLITE is no longer supported. Migrating data to H2.");
+        try {
+            if (this.type != Type.INVALID) {
                 DatabaseMigrator.prepareSQLiteToH2(plugin);
-                loadType(Type.H2);
-                if (testDatabaseConnection()) {
-                    DatabaseMigrator.migrate(plugin, this, this.type);
-                    keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
-                } else {
-                    plugin.databaseDebug("Could not connect to the H2 database, disabling plugin.", 2);
-                    plugin.getLogger().severe("Failed to connect to " + Type.H2 + " database. Disabling plugin...");
+            }
+
+            switch (this.type) {
+                case SQLITE -> {
+                    plugin.getLogger().warning("Database Option SQLITE is no longer supported. Migrating data to H2.");
+                    loadType(Type.H2);
+                    if (testDatabaseConnection()) {
+                        DatabaseMigrator.migrate(plugin, this, this.type);
+                        keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
+                    } else {
+                        plugin.databaseDebug("Could not connect to the H2 database, disabling plugin.", 2);
+                        plugin.getLogger().severe("Failed to connect to " + Type.H2 + " database. Disabling plugin...");
+                        plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+                    }
+                }
+                case H2, POSTGRESQL, MYSQL, MARIADB -> {
+                    loadType(this.type);
+                    if (testDatabaseConnection()) {
+                        DatabaseMigrator.migrate(plugin, this, this.type);
+                        keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
+                    } else {
+                        plugin.databaseDebug("Could not connect to the configured database, disabling plugin.", 2);
+                        plugin.getLogger().severe("Failed to connect to " + this.type + " database. Disabling plugin...");
+                        plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+                    }
+                }
+                case MSSQL -> {
+                    loadType(Type.MSSQL);
+                    if (testDatabaseConnection()) {
+                        DatabaseMigrator.migrate(plugin, this, this.type);
+                        keepConnectionAlive();
+                    } else {
+                        plugin.databaseDebug("Could not connect to the configured database, disabling plugin.", 2);
+                        plugin.getLogger().severe("Failed to connect to " + this.type + " database. Disabling plugin...");
+                        plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+                    }
+                }
+                default -> {
+                    plugin.databaseDebug("Invalid database type configured, disabling plugin.", 2);
+                    plugin.getLogger().severe("Database Type is invalid. Only valid options: SQLITE, H2, POSTGRESQL, MARIADB, and MYSQL. Disabling plugin...");
                     plugin.getServer().getPluginManager().disablePlugin(this.plugin);
                 }
             }
-            case H2, POSTGRESQL, MYSQL, MARIADB -> {
-                loadType(this.type);
-                if (testDatabaseConnection()) {
-                    DatabaseMigrator.migrate(plugin, this, this.type);
-                    keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
-                } else {
-                    plugin.databaseDebug("Could not connect to the configured database, disabling plugin.", 2);
-                    plugin.getLogger().severe("Failed to connect to " + this.type + " database. Disabling plugin...");
-                    plugin.getServer().getPluginManager().disablePlugin(this.plugin);
-                }
-            }
-            case MSSQL -> {
-                loadType(Type.MSSQL);
-                if (testDatabaseConnection()) {
-                    DatabaseMigrator.migrate(plugin, this, this.type);
-                    keepConnectionAlive();
-                } else {
-                    plugin.databaseDebug("Could not connect to the configured database, disabling plugin.", 2);
-                    plugin.getLogger().severe("Failed to connect to " + this.type + " database. Disabling plugin...");
-                    plugin.getServer().getPluginManager().disablePlugin(this.plugin);
-                }
-            }
-            default -> {
-                plugin.databaseDebug("Invalid database type configured, disabling plugin.", 2);
-                plugin.getLogger().severe("Database Type is invalid. Only valid options: SQLITE, H2, POSTGRESQL, MARIADB, and MYSQL. Disabling plugin...");
-                plugin.getServer().getPluginManager().disablePlugin(this.plugin);
-            }
+        } catch (RuntimeException exception) {
+            abortInitialization("Database initialization or migration failed; refusing to continue.", exception);
         }
     }
 
@@ -540,43 +547,75 @@ public class DataManager {
      */
     public void reload(Type type) {
         plugin.databaseDebug("Reloading database manager for type " + type + ".", 1);
-        switch (type) {
-            case SQLITE -> {
-                plugin.getLogger().warning("Database Option SQLITE is set for removal in a future release. Use H2 Database option instead for better reliance.");
-                loadType(Type.SQLITE);
-                load();
-                keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
+        storageReady = false;
+        try {
+            if (type != Type.INVALID) {
+                DatabaseMigrator.prepareSQLiteToH2(plugin);
             }
-            case H2, POSTGRESQL, MYSQL, MARIADB -> {
-                loadType(type);
-                if (testDatabaseConnection()) {
-                    DatabaseMigrator.migrate(plugin, this, this.type);
+
+            switch (type) {
+                case SQLITE -> {
+                    plugin.getLogger().warning("Database Option SQLITE is set for removal in a future release. Use H2 Database option instead for better reliance.");
+                    loadType(Type.SQLITE);
                     load();
                     keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
-                } else {
-                    plugin.databaseDebug("Could not connect to " + type + " database, disabling plugin.", 2);
-                    plugin.getLogger().severe("Failed to connect to " + type + " database. Disabling plugin...");
+                }
+                case H2, POSTGRESQL, MYSQL, MARIADB -> {
+                    loadType(type);
+                    if (testDatabaseConnection()) {
+                        DatabaseMigrator.migrate(plugin, this, this.type);
+                        load();
+                        keepConnectionAlive(); // If we don't enable this, connection will close or time out :/
+                    } else {
+                        plugin.databaseDebug("Could not connect to " + type + " database, disabling plugin.", 2);
+                        plugin.getLogger().severe("Failed to connect to " + type + " database. Disabling plugin...");
+                        plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+                    }
+                }
+                case MSSQL -> {
+                    loadType(Type.MSSQL);
+                    if (testDatabaseConnection()) {
+                        DatabaseMigrator.migrate(plugin, this, this.type);
+                        load();
+                        keepConnectionAlive();
+                    } else {
+                        plugin.databaseDebug("Could not connect to " + type + " database, disabling plugin.", 2);
+                        plugin.getLogger().severe("Failed to connect to " + type + " database. Disabling plugin...");
+                        plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+                    }
+                }
+                default -> {
+                    plugin.databaseDebug("Invalid database type configured, disabling plugin.", 2);
+                    plugin.getLogger().severe("Database Type is invalid. Only valid options: SQLITE, H2, POSTGRESQL, MARIADB, and MYSQL. Disabling plugin...");
                     plugin.getServer().getPluginManager().disablePlugin(this.plugin);
                 }
             }
-            case MSSQL -> {
-                loadType(Type.MSSQL);
-                if (testDatabaseConnection()) {
-                    DatabaseMigrator.migrate(plugin, this, this.type);
-                    load();
-                    keepConnectionAlive();
-                } else {
-                    plugin.databaseDebug("Could not connect to " + type + " database, disabling plugin.", 2);
-                    plugin.getLogger().severe("Failed to connect to " + type + " database. Disabling plugin...");
-                    plugin.getServer().getPluginManager().disablePlugin(this.plugin);
-                }
-            }
-            default -> {
-                plugin.databaseDebug("Invalid database type configured, disabling plugin.", 2);
-                plugin.getLogger().severe("Database Type is invalid. Only valid options: SQLITE, H2, POSTGRESQL, MARIADB, and MYSQL. Disabling plugin...");
-                plugin.getServer().getPluginManager().disablePlugin(this.plugin);
-            }
+        } catch (RuntimeException exception) {
+            abortInitialization("Database reload or migration failed; refusing to continue.", exception);
         }
+    }
+
+    private void abortInitialization(String message, RuntimeException failure) {
+        storageReady = false;
+        plugin.databaseDebug(message, 2);
+        plugin.getLogger().severe(message + " " + failure.getMessage());
+        plugin.logStackTrace(failure);
+
+        try {
+            closeConnection();
+        } catch (RuntimeException closeException) {
+            failure.addSuppressed(closeException);
+            plugin.getLogger().severe("Failed to close the database pool after initialization failure.");
+        }
+
+        try {
+            plugin.getServer().getPluginManager().disablePlugin(this.plugin);
+        } catch (RuntimeException disableException) {
+            failure.addSuppressed(disableException);
+            plugin.getLogger().severe("Failed to disable the plugin after database initialization failure.");
+        }
+
+        throw failure;
     }
 
     /**

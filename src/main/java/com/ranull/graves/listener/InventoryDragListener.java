@@ -47,6 +47,11 @@ public class InventoryDragListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryDrag(InventoryDragEvent event) {
         InventoryHolder inventoryHolder = event.getInventory().getHolder();
+        if (inventoryHolder instanceof Grave grave && event.getInventory() != grave.getInventory()) {
+            event.setCancelled(true);
+            return;
+        }
+
         Player player = (Player) event.getWhoClicked();
 
         if (inventoryHolder == null) return;

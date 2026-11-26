@@ -1865,17 +1865,34 @@ public class GraveManager {
      * @param player player opening the grave
      * @param grave grave to open
      */
-    private void openLocalizedGraveInventory(Player player, Grave grave) {
+    private void openLocalizedGraveInventory(Player player, Grave grave, boolean readOnly) {
         Inventory current = grave.getInventory();
 
         String rawTitle = plugin.getLanguageManager().get(player, "message.gui.title");
         String parsedTitle = StringUtil.parseString(rawTitle, player, grave.getLocationDeath(), grave, plugin);
         String title = plugin.getIntegrationManager().hasMiniMessage() ? MiniMessage.parseString(parsedTitle) : parsedTitle;
 
-        Inventory localized = plugin.getServer().createInventory(grave, current.getSize(), title);
-        localized.setContents(current.getContents());
-        grave.setInventory(localized);
-        player.openInventory(localized);
+        if (readOnly) {
+            Inventory snapshot = plugin.getServer().createInventory(grave, current.getSize(), title);
+            org.bukkit.inventory.ItemStack[] contents = current.getContents();
+            org.bukkit.inventory.ItemStack[] snapshotContents = new org.bukkit.inventory.ItemStack[contents.length];
+            for (int slot = 0; slot < contents.length; slot++) {
+                org.bukkit.inventory.ItemStack item = contents[slot];
+                snapshotContents[slot] = item == null ? null : item.clone();
+            }
+            snapshot.setContents(snapshotContents);
+            player.openInventory(snapshot);
+            return;
+        }
+
+        InventoryView view = player.openInventory(current);
+        if (view != null) {
+            try {
+                view.setTitle(title);
+            } catch (UnsupportedOperationException | LinkageError exception) {
+                plugin.debugMessage("Unable to set localized title for grave inventory view; keeping the inventory's existing title.", 2);
+            }
+        }
     }
 
     /**
@@ -2320,7 +2337,11 @@ public class GraveManager {
 
                 } else if (plugin.getPermissionManager().hasGrantedPermission("graves.open", player.getPlayer())) {
 
-                    if (!preview) {
+                    boolean readOnly = preview && plugin.getConfigManager()
+                            .getConfigSection("grave.preview", grave)
+                            .getBoolean("grave.preview", false);
+
+                    if (!readOnly) {
                         if (!plugin.getCacheManager().startViewingGrave(graveUUID, viewerUUID)) {
                             if (isOwner) {
                                 closeGrave(grave);
@@ -2337,17 +2358,12 @@ public class GraveManager {
                         }
                     }
 
-                    if (plugin.getConfigManager().getConfigSection("grave.preview", grave).getBoolean("grave.preview", false)) {
-                        grave.setGravePreview(preview);
-                    } else {
+                    if (!readOnly) {
                         grave.setGravePreview(false);
-                    }
-
-                    if (!preview) {
                         plugin.getCacheManager().trackViewedGrave(grave);
                     }
 
-                    openLocalizedGraveInventory(player, grave);
+                    openLocalizedGraveInventory(player, grave, readOnly);
                     plugin.getEntityManager().runCommands("event.command.open", player, location, grave);
                     plugin.getEntityManager().playWorldSound("sound.open", location, grave);
                 }
@@ -2357,17 +2373,8 @@ public class GraveManager {
         } else {
             plugin.getSchedulerManager().execute(anchor, () -> {
                 boolean protPreview = plugin.getConfigManager().getConfigSection("protection.preview", grave).getBoolean("protection.preview", false);
-                boolean gravePreview = plugin.getConfigManager().getConfigSection("grave.preview", grave).getBoolean("grave.preview", false);
-
-                if (protPreview && gravePreview) {
-                    grave.setGravePreview(preview);
-                    openLocalizedGraveInventory(player, grave);
-                    plugin.getEntityManager().runCommands("event.command.open", player, location, grave);
-                    plugin.getEntityManager().playWorldSound("sound.open", location, grave);
-
-                } else if (protPreview) {
-                    grave.setGravePreview(false);
-                    openLocalizedGraveInventory(player, grave);
+                if (protPreview) {
+                    openLocalizedGraveInventory(player, grave, true);
                     plugin.getEntityManager().runCommands("event.command.open", player, location, grave);
                     plugin.getEntityManager().playWorldSound("sound.open", location, grave);
 

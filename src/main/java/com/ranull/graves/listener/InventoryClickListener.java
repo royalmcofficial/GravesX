@@ -52,11 +52,15 @@ public class InventoryClickListener implements Listener {
     public void onInventoryClick(InventoryClickEvent event) {
         Player player = (Player) event.getWhoClicked();
 
-        Inventory clicked = event.getClickedInventory();
-        if (clicked == null) return;
-
         Inventory top = CompatibilityInventoryView.getTopInventory(event);
         InventoryHolder topHolder = top.getHolder();
+        if (topHolder instanceof Grave grave && top != grave.getInventory()) {
+            event.setCancelled(true);
+            return;
+        }
+
+        Inventory clicked = event.getClickedInventory();
+        if (clicked == null) return;
 
         if (clicked.getHolder() instanceof Grave grave) {
             handleGraveInventoryClick(event, player, grave);

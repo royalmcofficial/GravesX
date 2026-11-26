@@ -64,14 +64,14 @@ public final class DatabaseMigrator {
     }
 
     /**
-     * Prepares the files for a SQLite to H2 migration: brings a legacy root-folder {@code data.db} into
-     * {@code data/} and moves any existing H2 database aside so the migration starts from a clean one.
+     * Prepares files for legacy SQLite migration. Existing SQLite and H2 databases are never selected
+     * automatically when both are present; that condition fails before either file is moved.
      *
      * @param plugin the plugin instance
      */
     public static void prepareSQLiteToH2(Graves plugin) {
+        LegacyDatabaseFiles.requireUnambiguousLegacyFiles(plugin);
         LegacyDatabaseFiles.relocateRootFiles(plugin);
-        LegacyDatabaseFiles.moveAsideExistingH2(plugin);
     }
 
     /**
@@ -132,7 +132,7 @@ public final class DatabaseMigrator {
         if (!migrated) {
             plugin.databaseDebug("Legacy SQLite migration did not complete; data.db was left untouched.", 2);
             logger.severe("Legacy SQLite migration did not complete; data.db was left untouched.");
-            return;
+            throw new IllegalStateException("Legacy SQLite migration failed; startup is aborted and data.db was left untouched.");
         }
 
         try {
@@ -181,7 +181,7 @@ public final class DatabaseMigrator {
         if (!copyFrom(h2SourceConfig(h2Base), Type.H2, "H2 migration failed")) {
             plugin.databaseDebug("H2 migration did not complete; source files were left untouched.", 2);
             logger.severe("H2 migration did not complete; source files were left untouched.");
-            return;
+            throw new IllegalStateException("H2 migration failed; startup is aborted and source files were left untouched.");
         }
 
         try {
@@ -265,6 +265,19 @@ public final class DatabaseMigrator {
             plugin.databaseDebug("Migration aborted: no tables were found in the " + sourceType + " source database.", 2);
             logger.severe("Migration aborted: no tables were found in the " + sourceType + " source database.");
             return false;
+        }
+
+        // Fail closed before any target DDL: row counts cannot establish which populated database is authoritative.
+        for (String table : tables) {
+            long sourceCount = countRows(source, table);
+            if (sourceCount > 0 && tableExists(target, table)) {
+                long targetCount = countRows(target, table);
+                if (targetCount > 0) {
+                    throw new IllegalStateException("Migration conflict for table '" + table + "': source has "
+                            + sourceCount + " row(s) and target already has " + targetCount
+                            + " row(s). No target schema or rows were changed. Select the authoritative database manually.");
+                }
+            }
         }
 
         // Phase 1: create / reconcile every target table (DDL) before any row is copied.
@@ -494,16 +507,10 @@ public final class DatabaseMigrator {
             return;
         }
 
-        if (existing >= sourceCount) {
-            // Left over from an earlier run whose final rename failed. Do not insert duplicates.
-            plugin.databaseDebug("Table '" + table + "' already holds " + existing + " row(s) (source has " + sourceCount + "); skipping copy.", 1);
-            logger.info("Table '" + table + "' already holds " + existing + " row(s) (source has " + sourceCount + "); skipping copy.");
-            return;
-        }
-
         if (existing > 0) {
-            throw new IllegalStateException("Table '" + table + "' in the target already has " + existing
-                    + " row(s) but the source has " + sourceCount + ". Refusing to merge automatically.");
+            throw new IllegalStateException("Migration conflict for table '" + table + "': target already has "
+                    + existing + " row(s) and source has " + sourceCount
+                    + ". Refusing to merge automatically.");
         }
 
         int copied = copyRows(source, target, table, columns);

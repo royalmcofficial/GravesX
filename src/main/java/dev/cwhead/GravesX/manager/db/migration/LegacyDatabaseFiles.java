@@ -8,8 +8,6 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 
 /**
  * File-level handling of legacy database files: finding them, relocating them, backing them up and
@@ -73,43 +71,22 @@ public final class LegacyDatabaseFiles {
     }
 
     /**
-     * If a legacy SQLite file is about to be migrated, moves any existing H2 database out of the way so the
-     * migration starts from a clean database and the normal schema upgrade runs on top of the copied data.
-     * <p>
-     * The old file becomes {@code graves.data.old.mv.db}, or {@code graves.data.old-yyyyMMdd-HHmmss.mv.db}
-     * if that name is taken. If the move fails the migration carries on into the existing database.
-     * </p>
+     * Refuses to choose automatically between a legacy SQLite database and an existing H2 database.
+     * Both files are preserved so an administrator can select the authoritative source explicitly.
      */
-    static void moveAsideExistingH2(Graves plugin) {
+    static void requireUnambiguousLegacyFiles(Graves plugin) {
+        Path rootSQLite = plugin.getDataFolder().toPath().resolve(SQLITE_FILE);
         Path dataDir = dataDir(plugin);
-        if (!Files.isRegularFile(dataDir.resolve(SQLITE_FILE))) return;
+        Path dataSQLite = dataDir.resolve(SQLITE_FILE);
+        Path h2File = h2File(dataDir.resolve(H2_BASE_NAME), ".mv.db");
 
-        Path h2Base = dataDir.resolve(H2_BASE_NAME);
-        Path mvFile = h2File(h2Base, ".mv.db");
-        if (!Files.isRegularFile(mvFile)) return;
-
-        String suffix = ".old";
-        if (Files.exists(dataDir.resolve(H2_BASE_NAME + ".old.mv.db"))) {
-            suffix = ".old-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-        }
-
-        try {
-            Path moved = dataDir.resolve(H2_BASE_NAME + suffix + ".mv.db");
-            Files.move(mvFile, moved);
-
-            Path traceFile = h2File(h2Base, ".trace.db");
-            if (Files.isRegularFile(traceFile)) {
-                Files.move(traceFile, dataDir.resolve(H2_BASE_NAME + suffix + ".trace.db"));
-            }
-
-            plugin.databaseDebug("Existing H2 database moved to " + moved.getFileName()
-                    + " so the SQLite migration starts from a clean database.", 2);
-            plugin.getLogger().warning("Existing H2 database moved to " + moved.getFileName()
-                    + " so the SQLite migration starts from a clean database.");
-        } catch (IOException exception) {
-            plugin.databaseDebug("Could not move the existing H2 database aside; migrating into it instead.", 2);
-            plugin.getLogger().warning("Could not move the existing H2 database aside; migrating into it instead.");
-            plugin.logStackTrace(exception);
+        if (Files.isRegularFile(h2File)
+                && (Files.isRegularFile(rootSQLite) || Files.isRegularFile(dataSQLite))) {
+            throw new IllegalStateException("Found both a legacy SQLite database ("
+                    + (Files.isRegularFile(dataSQLite) ? dataSQLite : rootSQLite)
+                    + ") and an existing H2 database (" + h2File + "). Neither file was changed. "
+                    + "Choose the authoritative database and move the other file out of the plugin data folder "
+                    + "before starting GravesX again.");
         }
     }
 
