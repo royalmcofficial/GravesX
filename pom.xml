@@ -569,7 +569,8 @@
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
-            <version>[26.1.2.build,)</version>
+            <!-- Pin the reproducible RoyalMC 26.3 candidate within the supported range. -->
+            <version>26.3.build.262-stable</version>
             <scope>provided</scope>
         </dependency>
 
