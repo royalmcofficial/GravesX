@@ -30,6 +30,8 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.metadata.MetadataValue;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.util.*;
 
@@ -316,6 +318,7 @@ public class EntityManager extends EntityDataManager {
         plugin.getServer().getPluginManager().callEvent(post);
 
         if (!post.isCancelled()) {
+            applyPostTeleportActions(grave, entity, to);
             return;
         }
 
@@ -324,6 +327,76 @@ public class EntityManager extends EntityDataManager {
         } else if (entity.isValid()) {
             CompatibilityTeleport.teleportSafely(entity, from, plugin);
         }
+    }
+
+    private void applyPostTeleportActions(Grave grave, Entity entity, Location location) {
+        runCommands("event.command.teleport", entity, location, grave);
+        rearmGraveProtection(grave);
+        applyTeleportPotionEffects(entity, grave);
+    }
+
+    private void rearmGraveProtection(Grave grave) {
+        if (grave == null || !plugin.getConfigManager()
+                .getConfigSection("teleport.protection.enabled", grave)
+                .getBoolean("teleport.protection.enabled")) {
+            return;
+        }
+
+        int seconds = plugin.getConfigManager()
+                .getConfigSection("teleport.protection.time", grave)
+                .getInt("teleport.protection.time");
+        long timeProtection;
+
+        if (seconds < 0) {
+            timeProtection = -1L;
+        } else {
+            long durationMs = seconds == 0
+                    ? (long) plugin.getConfigManager()
+                    .getConfigSection("protection.time", grave)
+                    .getInt("protection.time") * 1000L
+                    : (long) seconds * 1000L;
+            timeProtection = durationMs + grave.getLivedTime();
+        }
+
+        grave.setProtection(true);
+        grave.setTimeProtection(timeProtection);
+        plugin.getDataManager().updateGrave(grave, "protection", 1);
+        plugin.getDataManager().updateGrave(grave, "time_protection", timeProtection);
+        plugin.debugMessage("Re-armed grave protection on teleport for grave " + grave.getUUID(), 1);
+    }
+
+    private void applyTeleportPotionEffects(Entity entity, Grave grave) {
+        if (!(entity instanceof Player player)) return;
+
+        for (String entry : plugin.getConfigManager()
+                .getConfigSection("teleport.potion-effects", grave)
+                .getStringList("teleport.potion-effects")) {
+            PotionEffect effect = parsePotionEffect(entry);
+            if (effect != null) player.addPotionEffect(effect);
+        }
+    }
+
+    private PotionEffect parsePotionEffect(String entry) {
+        if (entry == null || entry.trim().isEmpty()) return null;
+
+        String[] parts = entry.trim().split(":");
+        PotionEffectType type = PotionEffectType.getByName(parts[0].trim().toUpperCase(Locale.ROOT));
+        if (type == null) {
+            plugin.getLogger().warning("Unknown teleport.potion-effects type: " + parts[0]);
+            return null;
+        }
+
+        int durationTicks = 200;
+        int amplifier = 0;
+        try {
+            if (parts.length >= 2) durationTicks = Integer.parseInt(parts[1].trim()) * 20;
+            if (parts.length >= 3) amplifier = Integer.parseInt(parts[2].trim());
+        } catch (NumberFormatException exception) {
+            plugin.getLogger().warning("Invalid teleport.potion-effects entry '" + entry + "': " + exception.getMessage());
+            return null;
+        }
+
+        return new PotionEffect(type, durationTicks, amplifier, false, false, true);
     }
 
     /**

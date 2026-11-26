@@ -303,6 +303,19 @@ settings:
         top: true
         # Should the player be facing towards the grave face? False will preserve to the player's original yaw and pitch before teleporting.
         face-relative: true
+        # Re-arm grave protection when an entity teleports to a grave, so it cannot be looted by
+        # others for a fresh window right after the owner arrives.
+        protection:
+          # Enable re-arming protection on teleport.
+          enabled: true
+          # Fresh protection window, in seconds, applied on teleport. Set to -1 for infinite
+          # protection (until toggled), or 0 to fall back to the protection.time value above.
+          time: 30
+        # Potion effects applied to the player right after teleporting to their grave.
+        # Format: "TYPE:duration_seconds:amplifier" (amplifier 0 = level I). Particles are hidden.
+        # Leave a single "" entry to apply none.
+        potion-effects:
+          - "REGENERATION:10:10"
 
       ###########
       # Storage #
