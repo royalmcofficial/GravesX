@@ -303,29 +303,40 @@ public class Graves extends JavaPlugin {
             return;
         }
 
-        if (dataManager != null) {
+        CacheManager shutdownCache = cacheManager;
+        DataManager shutdownData = dataManager;
+
+        if (shutdownData != null) {
             getLogger().info("Waiting for pending grave database writes to finish...");
-            boolean drained = dataManager.awaitPendingWrites(10_000L);
+            boolean drained = shutdownData.awaitPendingWrites(10_000L);
             if (drained) {
                 getLogger().info("All pending database writes completed.");
             } else {
-                getLogger().severe("Timed out waiting for " + dataManager.getPendingWriteCount() + " database write(s) to finish. Some grave data may not be saved. If this happens regularly, your database may be unreachable, experiencing high latency, or unable to sustain the required write speeds.");
+                getLogger().severe("Timed out waiting for " + shutdownData.getPendingWriteCount() + " database write(s) to finish. Some grave data may not be saved. If this happens regularly, your database may be unreachable, experiencing high latency, or unable to sustain the required write speeds.");
             }
         }
 
-        getLogger().info("Saving Grave inventories before shutting down...");
-        for (Grave grave : getCacheManager().gravesToFlush()) {
+        if (shutdownCache == null || shutdownData == null || !shutdownData.isStorageReady()) {
+            getLogger().info("Skipping Grave inventory flush because storage is not ready or managers were not initialized.");
+        } else {
+            getLogger().info("Saving Grave inventories before shutting down...");
             try {
-                getDataManager().updateGraveMainThread(grave, "inventory",
-                        InventoryUtil.inventoryToString(grave.getInventory(), this));
-                debugMessage("Saved inventory for grave UUID " + grave.getUUID() + " successfully", 2);
-            } catch (Exception e) {
-                getLogger().severe("Failed to save grave " + grave.getUUID() + " on shutdown: " + e.getMessage());
+                for (Grave grave : shutdownCache.gravesToFlush()) {
+                    try {
+                        shutdownData.updateGraveMainThread(grave, "inventory",
+                                InventoryUtil.inventoryToString(grave.getInventory(), this));
+                        debugMessage("Saved inventory for grave UUID " + grave.getUUID() + " successfully", 2);
+                    } catch (Exception e) {
+                        getLogger().severe("Failed to save grave " + grave.getUUID() + " on shutdown: " + e.getMessage());
+                        logStackTrace(e);
+                    }
+                }
+                getLogger().info("Grave inventories saved.");
+            } catch (RuntimeException | LinkageError e) {
+                getLogger().severe("Failed to enumerate or flush Grave inventories during shutdown.");
                 logStackTrace(e);
             }
         }
-
-        getLogger().info("Grave inventories saved.");
 
         if (cacheManager != null) {
             try {
