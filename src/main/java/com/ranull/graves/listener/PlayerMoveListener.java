@@ -143,6 +143,7 @@ public class PlayerMoveListener implements Listener {
 
         Grave grave = plugin.getCacheManager().getGrave(blockData.getGraveUUID());
         if (grave == null) return;
+        if (!plugin.getEntityManager().canOpenGrave(player, grave)) return;
 
         if (plugin.getConfigManager().getConfigSection("block.walk-over", grave).getBoolean("block.walk-over")) {
 

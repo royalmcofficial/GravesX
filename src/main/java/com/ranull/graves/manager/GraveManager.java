@@ -2490,6 +2490,8 @@ public class GraveManager {
         }
 
         plugin.getSchedulerManager().execute(anchor, () -> {
+            if (!plugin.getEntityManager().canOpenGrave(player, grave)) return;
+
             Grave.StorageMode storageMode = getStorageMode(
                     plugin.getConfigManager().getConfigSection("storage.mode", grave).getString("storage.mode")
             );
